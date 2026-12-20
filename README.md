@@ -2,36 +2,29 @@
 
 Responsive React + Vite dashboard for GOLD (XAUUSD), ETHUSD and NIFTY 50.
 
-## Run
+## Run locally
 
 ```bash
 npm install
 npm run dev
 ```
 
-## Market-data API contract
+## Twelve Data setup
 
-The server-side endpoint `GET /api/market?symbol=XAUUSD&timeframe=5m` proxies to your configured provider. The upstream endpoint must accept:
-- Query parameters: `symbol`, `timeframe`
-- Header: `Authorization: Bearer <server-side-key>`
-- Header: `X-Market-Data-Provider`
+Deploy this project on a serverless host that supports the `/api/market.js` function (for example Vercel). Add these **server-side** environment variables in the host dashboard:
 
-It must return JSON in this shape:
+- `MARKET_DATA_PROVIDER=twelvedata`
+- `TWELVE_DATA_API_KEY` = your Twelve Data key
+- Optional symbol overrides: `TD_SYMBOL_XAUUSD`, `TD_SYMBOL_ETHUSD`, `TD_SYMBOL_NIFTY`, `TD_EXCHANGE_NIFTY`
 
-```json
-{
-  "candles": [
-    { "time": 1797778800, "open": 2650, "high": 2654, "low": 2648, "close": 2652 }
-  ]
-}
-```
+Never commit a real API key or put it in a browser-exposed `VITE_*` variable. The server endpoint calls Twelve Data's `/time_series` endpoint using the recommended Authorization header and returns normalized OHLC candles to the chart.
 
-Candle `time` is Unix seconds. Configure `MARKET_DATA_PROVIDER`, `MARKET_DATA_API_URL`, and `MARKET_DATA_API_KEY` in your hosting provider's server-side environment settings. Never put real credentials in GitHub or browser-exposed `VITE_*` variables.
+Supported chart intervals in this adapter: 5m, 15m, 30m, 1H, 4H, 1D. Twelve Data's documented intervals do not include 3m. The UI should use one of the supported intervals.
 
-## Important data limitations
+## Instrument availability
 
-No provider is connected by default. Until configured, the app must show UNAVAILABLE and must not invent prices or signals. A single OHLC feed does not provide true bid/ask footprint, CVD, absorption or full order-book heatmap data; those require specific exchange/provider products. NIFTY, XAUUSD and ETHUSD symbol mappings must be confirmed with the selected provider.
+XAU/USD and ETH/USD are requested using Twelve Data's instrument symbols. NIFTY is requested as `NIFTY` on `NSE` by default. Availability and real-time entitlements depend on the user's Twelve Data plan and instrument coverage; if an instrument is rejected, check the symbol in Twelve Data's symbol search and set the corresponding server-side override.
 
-## Strategy safety
+## Data and strategy limitations
 
-BUY/SELL remains disabled until verified data supports the full configured sequence: HTF liquidity sweep, LTF MSS, displacement, then FVG/OB or MSS retest. Missing confirmation means NO TRADE.
+The current integration supplies OHLC time-series candles only. It does not provide true bid/ask footprint, CVD, absorption, or a full order-book liquidity heatmap. Those require a compatible exchange/provider data product. The strategy panel remains NO TRADE until an independently validated signal engine is implemented; live candles alone are not a trade signal.
