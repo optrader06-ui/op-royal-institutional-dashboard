@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState}from'react';
 import{CandlestickSeries,createChart}from'lightweight-charts';
 const symbols=[{id:'XAUUSD',name:'GOLD',detail:'Gold / US Dollar'},{id:'ETHUSD',name:'ETHEREUM',detail:'Ethereum / US Dollar'},{id:'NIFTY',name:'NIFTY 50',detail:'NSE Index'}];
-const frames=['3m','5m','15m','30m','1H','4H','1D'];
+const frames=['5m','15m','30m','1H','4H','1D'];
 function MarketChart({candles}){const host=useRef(null),series=useRef(null),chartRef=useRef(null);
 useEffect(()=>{if(!host.current)return;const c=createChart(host.current,{width:host.current.clientWidth,height:390,layout:{background:{color:'#0b1220'},textColor:'#8996aa'},grid:{vertLines:{color:'#172235'},horzLines:{color:'#172235'}},rightPriceScale:{borderColor:'#26344a'},timeScale:{borderColor:'#26344a',timeVisible:true}});const s=c.addSeries(CandlestickSeries,{upColor:'#22c58b',downColor:'#ef5b68',borderUpColor:'#22c58b',borderDownColor:'#ef5b68',wickUpColor:'#22c58b',wickDownColor:'#ef5b68'});series.current=s;chartRef.current=c;const o=new ResizeObserver(e=>c.applyOptions({width:e[0].contentRect.width}));o.observe(host.current);return()=>{o.disconnect();c.remove();series.current=null;chartRef.current=null}},[]);
 useEffect(()=>{if(!series.current)return;series.current.setData(candles);if(candles.length)chartRef.current.timeScale().fitContent()},[candles]);return <div className="chart-host" ref={host}/>;}
