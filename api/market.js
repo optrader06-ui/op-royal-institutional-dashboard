@@ -1,70 +1,68 @@
-// Server-side market-data proxy for Vercel.
-// Expected upstream JSON: { symbol, timeframe, status, timestamp, candles:[{time,open,high,low,close}] }
-// Candle time must be Unix seconds. API credentials never reach the browser.
+// Twelve Data REST adapter. API key remains server-side.
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json');
-
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { MARKET_DATA_API_URL, MARKET_DATA_API_KEY, MARKET_DATA_PROVIDER } = process.env;
-  if (!MARKET_DATA_API_URL || !MARKET_DATA_API_KEY || !MARKET_DATA_PROVIDER) {
-    return res.status(503).json({
-      status: 'UNAVAILABLE',
-      message: 'Market-data provider is not configured on the server.',
-      candles: [],
-    });
+  const apiKey = process.env.TWELVE_DATA_API_KEY || process.env.MARKET_DATA_API_KEY;
+  const provider = (process.env.MARKET_DATA_PROVIDER || 'twelvedata').toLowerCase();
+  if (provider !== 'twelvedata' || !apiKey) {
+    return res.status(503).json({ status: 'UNAVAILABLE', message: 'Set MARKET_DATA_PROVIDER=twelvedata and TWELVE_DATA_API_KEY in server environment variables.', candles: [] });
   }
 
-  const symbol = String(req.query.symbol || '').toUpperCase();
+  const symbolKey = String(req.query.symbol || '').toUpperCase();
   const timeframe = String(req.query.timeframe || '5m');
-  const allowedSymbols = ['XAUUSD', 'ETHUSD', 'NIFTY'];
-  const allowedFrames = ['3m', '5m', '15m', '30m', '1H', '4H', '1D'];
-  if (!allowedSymbols.includes(symbol) || !allowedFrames.includes(timeframe)) {
-    return res.status(400).json({ error: 'Unsupported symbol or timeframe.' });
+  const symbols = {
+    XAUUSD: { symbol: process.env.TD_SYMBOL_XAUUSD || 'XAU/USD' },
+    ETHUSD: { symbol: process.env.TD_SYMBOL_ETHUSD || 'ETH/USD' },
+    NIFTY: { symbol: process.env.TD_SYMBOL_NIFTY || 'NIFTY', exchange: process.env.TD_EXCHANGE_NIFTY || 'NSE' },
+  };
+  const intervals = { '5m':'5min', '15m':'15min', '30m':'30min', '1H':'1h', '4H':'4h', '1D':'1day' };
+  if (!symbols[symbolKey] || !intervals[timeframe]) {
+    return res.status(400).json({ status: 'ERROR', message: 'Unsupported symbol or timeframe. Twelve Data supports 5m, 15m, 30m, 1H, 4H and 1D here; 3m is not a supported Twelve Data interval.', candles: [] });
   }
 
   try {
-    const url = new URL(MARKET_DATA_API_URL);
-    url.searchParams.set('symbol', symbol);
-    url.searchParams.set('timeframe', timeframe);
-    const upstream = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${MARKET_DATA_API_KEY}`,
-        'X-Market-Data-Provider': MARKET_DATA_PROVIDER,
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(10000),
+    const params = new URLSearchParams({
+      symbol: symbols[symbolKey].symbol,
+      interval: intervals[timeframe],
+      outputsize: '250',
+      order: 'ASC',
+      timezone: 'UTC',
+      format: 'JSON',
     });
-    if (!upstream.ok) {
-      return res.status(502).json({ status: 'ERROR', message: 'Market-data provider request failed.', candles: [] });
-    }
+    if (symbols[symbolKey].exchange) params.set('exchange', symbols[symbolKey].exchange);
+    const upstream = await fetch('https://api.twelvedata.com/time_series?' + params.toString(), {
+      headers: { Authorization: 'apikey ' + apiKey, Accept: 'application/json' },
+      signal: AbortSignal.timeout(12000),
+    });
     const payload = await upstream.json();
-    const candles = Array.isArray(payload.candles) ? payload.candles : [];
-    const valid = candles.filter(c =>
-      Number.isFinite(Number(c.time)) &&
-      ['open', 'high', 'low', 'close'].every(k => Number.isFinite(Number(c[k])))
-    ).map(c => ({
-      time: Math.floor(Number(c.time)),
-      open: Number(c.open), high: Number(c.high),
-      low: Number(c.low), close: Number(c.close),
-    })).sort((a, b) => a.time - b.time);
-
-    if (!valid.length) {
-      return res.status(502).json({ status: 'ERROR', message: 'Provider returned no valid candle data.', candles: [] });
+    if (!upstream.ok || payload.status === 'error' || !Array.isArray(payload.values)) {
+      const providerMessage = payload.message || 'Twelve Data did not return candle data.';
+      const code = Number(payload.code || upstream.status);
+      const status = code === 401 ? 'AUTH_ERROR' : code === 403 ? 'PLAN_RESTRICTED' : code === 429 ? 'RATE_LIMITED' : 'ERROR';
+      return res.status(code === 401 || code === 403 || code === 429 ? code : 502).json({
+        status, message: providerMessage, candles: [],
+      });
     }
+
+    const candles = payload.values.map(v => ({
+      time: Math.floor(Date.parse(v.datetime + (v.datetime.endsWith('Z') ? '' : 'Z')) / 1000),
+      open: Number(v.open), high: Number(v.high), low: Number(v.low), close: Number(v.close),
+    })).filter(c => Number.isFinite(c.time) && ['open','high','low','close'].every(k => Number.isFinite(c[k])))
+      .sort((a,b) => a.time - b.time);
+
+    if (!candles.length) return res.status(502).json({ status:'ERROR', message:'Twelve Data response contained no valid OHLC candles.', candles:[] });
     return res.status(200).json({
-      status: 'LIVE',
-      provider: MARKET_DATA_PROVIDER,
-      symbol,
-      timeframe,
-      timestamp: new Date().toISOString(),
-      candles: valid,
+      status: 'LIVE', provider: 'Twelve Data', symbol: symbolKey, timeframe,
+      timestamp: new Date().toISOString(), candles,
+      instrument: payload.meta?.symbol || symbols[symbolKey].symbol,
+      exchange: payload.meta?.exchange || symbols[symbolKey].exchange || null,
     });
   } catch {
-    return res.status(502).json({ status: 'ERROR', message: 'Could not reach the configured market-data provider.', candles: [] });
+    return res.status(502).json({ status:'ERROR', message:'Could not connect to Twelve Data.', candles:[] });
   }
 }
